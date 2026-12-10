@@ -77,7 +77,14 @@ async function pollCloud(){
    // 防止舊場次的延遲回應寫進剛切換的新場次。
    if(STORE_KEY!==targetKey||currentSessionMeta()?.id!==m.id)return false;
    const x=JSON.parse(localStorage.getItem(targetKey)||'null')||{game:{act:1,open:true},teams:{}};
-   x.teams={...(x.teams||{}),...(j.teams||{})};
+   const localTeams=x.teams||{},cloudTeams=j.teams||{};
+   // 雲端場次資料是此場次的權威來源；避免把瀏覽器殘留的其他場次快取合併進來。
+   // 若雲端為空但本機有資料，先保留一次備份，避免意外覆蓋時無法復原。
+   if(Object.keys(localTeams).length&&JSON.stringify(localTeams)!==JSON.stringify(cloudTeams)){
+    const backupKey=targetKey+'__backup_before_cloud_authoritative_sync';
+    if(!localStorage.getItem(backupKey))localStorage.setItem(backupKey,JSON.stringify({savedAt:new Date().toISOString(),teams:localTeams}));
+   }
+   x.teams={...cloudTeams};
    writeStore(x);
    ALL=x.teams||{};
    if(!team)G=x.game||G;
@@ -290,3 +297,4 @@ setInterval(()=>{if(isT)pollCloud();else if(cloudDirty)pushCloudNow()},10000);
 const entryMode=new URLSearchParams(location.search).get('mode');
 if(entryMode==='teacher')teacher();else if(entryMode==='student')student();else R();
 </script></body></html>
+
