@@ -47,7 +47,7 @@ table{font-size:14px;background:#14231c;border-radius:10px;overflow:hidden}th{ba
 const $=s=>document.querySelector(s),E=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 // 本機預覽版狀態與資料層（不依賴外部資料庫）
-let isT=false,team='',G={act:1,open:true},D=null,ALL={},V={home:true,stu:false},dr={},sessionName='示範場次',REMOTE=null,cloudPushTimer=null,cloudPullBusy=false,cloudPushBusy=false,cloudDirty=false,cloudCreateOnly=false;
+let isT=false,team='',G={act:1,open:true},D=null,ALL={},V={home:true,stu:false},dr={},sessionName='示範場次',REMOTE=null,cloudPushTimer=null,cloudPullBusy=false,cloudPullPromise=null,cloudPushBusy=false,cloudDirty=false,cloudCreateOnly=false;
 const app=document.querySelector('#app');
 // 避免教師正在操作原生班級／場次下拉選單時，背景定時更新重繪 DOM，導致選單失去焦點。
 let sessionSelectPending=false;
@@ -60,7 +60,39 @@ function currentSessionMeta(){return sessionRegistry().find(x=>x.key===STORE_KEY
 async function apiCall(method,body=null,query='',headers={}){const opt={method,headers:{...headers}};if(body){opt.headers['content-type']='application/json';opt.body=JSON.stringify(body)}const r=await fetch('/.netlify/functions/session'+query,opt);const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||`HTTP ${r.status}`);return j}
 function queueCloudPush(){if(V.preview||!team||!D||!REMOTE?.id||!REMOTE?.studentToken)return;cloudDirty=true;clearTimeout(cloudPushTimer);cloudPushTimer=setTimeout(()=>pushCloudNow(),900)}
 async function pushCloudNow(){if(!cloudDirty||cloudPushBusy||!team||!D||!REMOTE?.id||!REMOTE?.studentToken)return;cloudPushBusy=true;try{await apiCall('POST',{action:'push',sessionId:REMOTE.id,studentToken:REMOTE.studentToken,team,data:D,createOnly:cloudCreateOnly});cloudDirty=false;cloudCreateOnly=false}catch(e){console.warn('Cloud sync pending:',e.message)}finally{cloudPushBusy=false}}
-async function pollCloud(){if(!isT||V.home||V.preview||cloudPullBusy)return;const m=currentSessionMeta();if(!m?.id||!m?.teacherToken)return;cloudPullBusy=true;try{const j=await apiCall('GET',null,`?sessionId=${encodeURIComponent(m.id)}`,{'x-teacher-token':m.teacherToken});let changed=false;for(const [t,d] of Object.entries(j.teams||{})){if(JSON.stringify(ALL[t])!==JSON.stringify(d)){ALL[t]=d;changed=true}}if(changed){const x=readStore();x.teams={...x.teams,...ALL};writeStore(x);ALL=x.teams||ALL;if(V.t) V.t=V.t;if(!isSessionSelectActive()&&!V.w)R()}}catch(e){console.warn('Cloud polling:',e.message)}finally{cloudPullBusy=false}}
+async function pollCloud(){
+ if(!isT||V.home||V.preview)return false;
+ const targetKey=STORE_KEY,m=currentSessionMeta();
+ if(!m?.id||!m?.teacherToken)return false;
+ // 若上一個場次的雲端讀取尚未結束，先等它結束，再確認目前仍是同一場次。
+ if(cloudPullPromise){
+  try{await cloudPullPromise}catch{}
+  if(STORE_KEY!==targetKey||currentSessionMeta()?.id!==m.id)return false;
+ }
+ let task;
+ task=(async()=>{
+  cloudPullBusy=true;
+  try{
+   const j=await apiCall('GET',null,`?sessionId=${encodeURIComponent(m.id)}`,{'x-teacher-token':m.teacherToken});
+   // 防止舊場次的延遲回應寫進剛切換的新場次。
+   if(STORE_KEY!==targetKey||currentSessionMeta()?.id!==m.id)return false;
+   const x=JSON.parse(localStorage.getItem(targetKey)||'null')||{game:{act:1,open:true},teams:{}};
+   x.teams={...(x.teams||{}),...(j.teams||{})};
+   writeStore(x);
+   ALL=x.teams||{};
+   if(!team)G=x.game||G;
+   return true;
+  }catch(e){
+   console.warn('Cloud polling:',e.message);
+   return false;
+  }finally{
+   cloudPullBusy=false;
+   if(cloudPullPromise===task)cloudPullPromise=null;
+  }
+ })();
+ cloudPullPromise=task;
+ return task;
+}
 function portrait(k){return k==='T'?'assets/ending_t.jpg':k==='S'?'assets/ending_s.jpg':'assets/ending_p.jpg'}
 const safeKey=s=>String(s||'').trim().replace(/[^\w\u4e00-\u9fff-]/g,'_').slice(0,60)||'未命名場次';
 function readStore(){try{return JSON.parse(localStorage.getItem(STORE_KEY)||'null')||{game:{act:1,open:true},teams:{}}}catch(e){return {game:{act:1,open:true},teams:{}}}}
@@ -158,7 +190,7 @@ function startPreview(){
 }
 function exitPreview(){const back=V.previewReturn;V.preview=false;V.w=null;team='';D=null;dr={};V.home=false;isT=true;if(back){sessionName=back.sessionName;STORE_KEY=back.STORE_KEY;G=back.G;ALL=back.ALL;V.previewReturn=null;R()}else teacher()}
 function student(){isT=false;V.home=false;V.stu=false;team='';D=null;dr={};sessionName='';REMOTE=null;G={act:1,open:true};ALL={};STORE_KEY='bamboo_case_student_setup';R()}
-async function switchSession(){const v=$('#hostSessionSelect')?.value||'';sessionSelectPending=false;if(!v)return alert('請先選擇已建立的場次。');const m=sessionRegistry().find(x=>x.key===v);if(!m)return alert('找不到這個場次，請重新整理教師端。');sessionName=m.name;STORE_KEY=m.key;REMOTE=m;localStorage.setItem('bamboo_case_teacher_current_session',sessionName);const x=readStore();G=x.game||{act:1,open:true};ALL=x.teams||{};V.t=null;V.w=null;team='';D=null;dr={};R();if(m.id&&m.teacherToken)await pollCloud();alert('已載入「'+sessionName+'」的既有資料。')}
+async function switchSession(){const v=$('#hostSessionSelect')?.value||'';sessionSelectPending=false;if(!v)return alert('請先選擇已建立的場次。');const m=sessionRegistry().find(x=>x.key===v);if(!m)return alert('找不到這個場次，請重新整理教師端。');sessionName=m.name;STORE_KEY=m.key;REMOTE=m;localStorage.setItem('bamboo_case_teacher_current_session',sessionName);const x=readStore();G=x.game||{act:1,open:true};ALL=x.teams||{};V.t=null;V.w=null;team='';D=null;dr={};R();if(m.id&&m.teacherToken){const loaded=await pollCloud();if(STORE_KEY!==m.key)return;if(loaded)alert('已載入「'+sessionName+'」的雲端既有資料。');else alert('已切換到「'+sessionName+'」的本機資料，但雲端資料尚未成功載入。請確認網路後，再按一次「載入選取場次」。')}else alert('已載入「'+sessionName+'」的本機既有資料。')}
 async function createSession(){const v=(prompt('請輸入新的班級／場次名稱：')||'').trim();if(!v)return;const key='bamboo_case_teacher_'+safeKey(v);if(localStorage.getItem(key)!==null){alert('「'+v+'」這個場次已經存在，請從場次清單選取，不會覆蓋原有資料。');return;}let meta={name:v,key,legacy:false};try{const j=await apiCall('POST',{action:'create',name:v});meta={...meta,...j}}catch(e){meta.cloudError=e.message;alert('雲端場次建立暫時失敗，仍會建立本機場次；之後可按「啟用雲端連動」重試。\n'+e.message)}sessionName=v;STORE_KEY=key;REMOTE=meta;writeStore({game:{act:1,open:true},teams:{}});saveSessionMeta(meta);localStorage.setItem('bamboo_case_teacher_current_session',sessionName);G={act:1,open:true};ALL={};V.t=null;team='';D=null;dr={};R();alert('已建立新場次：「'+sessionName+'」。')}
 async function enableCloudSession(){let m=currentSessionMeta()||{name:sessionName,key:STORE_KEY};if(m.id&&m.teacherToken){REMOTE=m;return alert('此場次已啟用雲端連動。')}try{const j=await apiCall('POST',{action:'create',name:sessionName});m={...m,...j,legacy:false};saveSessionMeta(m);REMOTE=m;for(const [t,data] of Object.entries(ALL||{})){await apiCall('POST',{action:'push',sessionId:m.id,studentToken:m.studentToken,team:t,data})}R();alert('已啟用雲端連動。請將新產生的學生連結重新分享給各組。')}catch(e){alert('啟用失敗：'+e.message+'。原有本機資料不會受影響。')}}
 
